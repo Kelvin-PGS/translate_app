@@ -1,13 +1,16 @@
+import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import '../../data/local/preferences_helper.dart';
 import '../../domain/models/user_model.dart';
-import '../../core/utils/date_utils.dart';
 
-// ─────────────────────────────────────────────────────────────────
-//  Auth State
-// ─────────────────────────────────────────────────────────────────
+// ─── Base URL API Python ────────────────────────────────
+// IP disesuaikan dengan environment test kamu:
+// - Android Emulator : 'http://10.0.2.2:5000/api'
+// - HP Fisik (POCO X6 Pro) : 'http://192.168.1.5:5000/api' (sesuai Wi-Fi laptop)
+// - Windows / Chrome : 'http://localhost:5000/api'
+const String kBaseApiUrl = 'http://192.168.1.5:5000/api';
 
-/// Manages whether the user is logged in and their profile data.
 class AuthNotifier extends AsyncNotifier<UserModel?> {
   @override
   Future<UserModel?> build() async {
@@ -38,89 +41,107 @@ class AuthNotifier extends AsyncNotifier<UserModel?> {
 
   // ─────────────────────────────────────────────────────────────
 
-  /// Simulates a local "sign in" — validates credentials and saves session.
-  ///
-  /// In a real app, this would call your auth API.
-  /// Returns [true] on success, [false] if credentials are wrong.
+  /// Melakukan Sign In ke Python Flask API
   Future<bool> signIn({required String email, required String password}) async {
     state = const AsyncLoading();
 
-    // TODO: Replace with real API auth call
-    // Simulate a network delay
-    await Future.delayed(const Duration(milliseconds: 800));
-
-    // For now: any non-empty email/password is accepted locally
-    if (email.trim().isNotEmpty && password.length >= 8) {
-      final name = email.split('@').first.replaceAll('.', ' ');
-      final capitalizedName = name
-          .split(' ')
-          .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}')
-          .join(' ');
-
-      await PreferencesHelper.setLoggedIn(
-        value: true,
-        name: capitalizedName,
-        email: email,
+    try {
+      final url = Uri.parse('$kBaseApiUrl/login');
+      final response = await http.post(
+        url,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'email': email,        // Fix: Kirim email
+          'username': email,     // Fix: Kirim juga sebagai fallback username agar backend tidak gagal
+          'password': password,
+        }),
       );
 
-      final streak = await PreferencesHelper.getStreakCount();
-      final xp = await PreferencesHelper.getTotalXp();
-      final lastActivity = await PreferencesHelper.getLastActivityDate();
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final String username = data['username'] ?? email.split('@').first;
+        final int streak = (data['streak'] != null && data['streak']['current_streak'] != null)
+            ? data['streak']['current_streak']
+            : 0;
 
-      state = AsyncData(
-        UserModel(
-          name: capitalizedName,
+        // Simpan session ke SharedPreferences
+        await PreferencesHelper.setLoggedIn(
+          value: true,
+          name: username,
+          email: email,
+        );
+        await PreferencesHelper.setStreakCount(streak);
+
+        final xp = await PreferencesHelper.getTotalXp();
+        final lastActivity = await PreferencesHelper.getLastActivityDate();
+
+        final user = UserModel(
+          name: username,
           email: email,
           streakCount: streak,
           totalXp: xp,
           lastActivityDate: lastActivity,
-        ),
-      );
-      return true;
-    }
+        );
 
-    state = const AsyncData(null);
-    return false;
+        // 🟢 Set state ke User (Router akan tahu user terautentikasi)
+        state = AsyncData(user);
+        return true;
+      } else {
+        // Login gagal (user tidak ditemukan / password salah)
+        state = const AsyncData(null);
+        return false;
+      }
+    } catch (e) {
+      print("Error Auth API: $e");
+      state = const AsyncData(null); // Jangan lempar AsyncError agar UI bisa handle ganti SnackBar
+      return false;
+    }
   }
 
-  /// Simulates a local "sign up" — creates a new user profile and saves session.
+  /// Melakukan Sign Up ke Python Flask API
+  /// CATATAN: Tidak mengubah state auth (agar GoRouter tidak redirect user keluar dari /register)
   Future<bool> signUp({
     required String name,
     required String email,
     required String password,
   }) async {
-    state = const AsyncLoading();
+    // ⚠️ JANGAN set state = AsyncLoading() di sini!
+    // Kalau diubah, _AuthRefreshNotifier akan fire dan GoRouter
+    // akan redirect user keluar dari halaman /register sebelum proses selesai.
 
-    // TODO: Replace with real API registration call
-    await Future.delayed(const Duration(milliseconds: 1000));
+    try {
+      final url = Uri.parse('$kBaseApiUrl/register');
+      final response = await http.post(
+        url,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'name': name,
+          'username': name,
+          'email': email,
+          'password': password,
+        }),
+      );
 
-    await PreferencesHelper.setLoggedIn(
-      value: true,
-      name: name,
-      email: email,
-    );
-    // New user starts with 0 XP and 0 streak
-    await PreferencesHelper.setTotalXp(0);
-    await PreferencesHelper.setStreakCount(0);
-
-    state = AsyncData(
-      UserModel(
-        name: name,
-        email: email,
-        streakCount: 0,
-        totalXp: 0,
-      ),
-    );
-    return true;
+      if (response.statusCode == 201) {
+        // Registrasi sukses — state TIDAK diubah (user harus login manual)
+        return true;
+      } else {
+        // Registrasi gagal (misal: user/email sudah terdaftar)
+        return false;
+      }
+    } catch (e) {
+      print("Error Register API: $e");
+      return false;
+    }
   }
 
-  /// Signs out the user (clears session flag but retains XP/streak).
+  /// Signs out the user
   Future<void> signOut() async {
     await PreferencesHelper.logout();
     state = const AsyncData(null);
   }
 
-  /// Updates the local user state after XP/streak changes.
+  /// Updates local user state after XP/streak changes.
   void updateUserStats({required int xp, required int streak, String? lastActivityDate}) {
     final current = state.valueOrNull;
     if (current == null) return;
@@ -141,7 +162,6 @@ final authProvider = AsyncNotifierProvider<AuthNotifier, UserModel?>(
   AuthNotifier.new,
 );
 
-/// Convenience: true when user is authenticated.
 final isLoggedInProvider = Provider<bool>((ref) {
   final authState = ref.watch(authProvider);
   return authState.maybeWhen(

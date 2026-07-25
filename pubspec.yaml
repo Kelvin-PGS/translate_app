@@ -16,10 +16,10 @@ dependencies:
   flutter_riverpod: ^2.6.1
 
   # Local Storage
-  shared_preferences: ^2.3.4
+  shared_preferences: ^2.5.5
 
   # HTTP Client
-  http: ^1.2.2
+  http: ^1.6.0
   dio: ^5.7.0
 
   # Navigation

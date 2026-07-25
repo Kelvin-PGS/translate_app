@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -23,32 +24,56 @@ class AppRoutes {
 }
 
 // ─────────────────────────────────────────────────────────────────
+//  Refresh Notifier — triggers GoRouter to re-run redirect
+//  whenever authProvider emits a new state.
+// ─────────────────────────────────────────────────────────────────
+
+class _AuthRefreshNotifier extends ChangeNotifier {
+  _AuthRefreshNotifier(Ref ref) {
+    ref.listen<AsyncValue<dynamic>>(authProvider, (_, __) {
+      notifyListeners();
+    });
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────
 //  Router Provider
 // ─────────────────────────────────────────────────────────────────
 
 final routerProvider = Provider<GoRouter>((ref) {
-  final authState = ref.watch(authProvider);
+  // Gunakan ref.read agar Router Instance TIDAK di-rebind/di-destroy setiap kali state auth berubah!
+  final refreshNotifier = _AuthRefreshNotifier(ref);
 
   return GoRouter(
     initialLocation: AppRoutes.login,
-    debugLogDiagnostics: false,
+    debugLogDiagnostics: kDebugMode, // Aktifkan log router saat debug mode
+
+    // GoRouter akan mengeksekusi redirect setiap kali refreshNotifier memanggil notifyListeners()
+    refreshListenable: refreshNotifier,
 
     // ── Redirect logic: guard protected routes ─────────────────
     redirect: (context, state) {
+      // Ambil nilai authState terbaru secara manual dari ref
+      final authState = ref.read(authProvider);
+
       final isLoggedIn = authState.maybeWhen(
         data: (user) => user != null,
         orElse: () => false,
       );
 
       final isLoadingAuth = authState is AsyncLoading;
-      if (isLoadingAuth) return null; // let splash handle it
+      if (isLoadingAuth) return null; // jangan redirect jika sedang proses loading
 
       final isOnAuthRoute =
           state.matchedLocation == AppRoutes.login ||
           state.matchedLocation == AppRoutes.register;
 
+      // Jika belum login dan mengakses halaman selain login/register -> lempar ke login
       if (!isLoggedIn && !isOnAuthRoute) return AppRoutes.login;
+
+      // Jika SUDAH login dan posisi saat ini di login/register -> lempar ke home
       if (isLoggedIn && isOnAuthRoute) return AppRoutes.home;
+
       return null;
     },
 
